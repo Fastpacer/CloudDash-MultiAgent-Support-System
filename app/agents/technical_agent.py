@@ -120,13 +120,20 @@ User Question:
         # User Query
         # ---------------------------------------------------
 
-        query = (
-              self.agent_name,
-              state.messages[-1].content,
+        user_message = (
+            state.messages[-1].content if state.messages else ""
         )
+        task = state.agent_tasks.get(
+            self.agent_name, ""
+        ).strip()
+        retrieval_query = task or user_message
+        question = f"User request:\n{user_message}"
+        if task and task != user_message:
+            question += f"\nYour assigned task:\n{task}"
 
         logger.info(
             "technical_agent_started",
+            task=task,
             trace_id=(
                 state.trace_id
             ),
@@ -138,10 +145,43 @@ User Question:
 
         retrieved_docs = (
             retrieve_documents(
-                query=query,
+                query=retrieval_query,
                 top_k=4,
+                categories=[
+                    "troubleshooting",
+                    "api_docs",
+                    "account_access",
+                    "faqs",
+                ],
             )
         )
+
+        # ---------------------------------------------------
+        # Relevance Gate
+        # ---------------------------------------------------
+
+        if not retrieved_docs:
+            logger.warning(
+                "technical_no_relevant_documents",
+                task=task,
+                trace_id=state.trace_id,
+            )
+            # No global escalation here: the workflow derives
+            # full vs partial escalation from cited outputs.
+            state.agent_outputs.append(
+                AgentOutput(
+                    agent_name=self.agent_name,
+                    response=(
+                        "I couldn't find verified CloudDash "
+                        "knowledge-base information for this "
+                        "technical question, so I can't answer it "
+                        "reliably from verified sources. A human "
+                        "support specialist can review it further."
+                    ),
+                    citations=[],
+                )
+            )
+            return state
 
         # ---------------------------------------------------
         # Citation Extraction
@@ -198,7 +238,7 @@ User Question:
         response = chain.invoke(
             {
                 "context": context,
-                "question": query,
+                "question": question,
             }
         )
 
@@ -253,6 +293,7 @@ User Question:
                 "verified technical response "
                 "from the current knowledge base."
             )
+            citations = []
 
         # ---------------------------------------------------
         # Structured Agent Output

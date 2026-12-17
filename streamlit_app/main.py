@@ -424,6 +424,13 @@ if user_input:
         )
     )
 
+    escalation_level = (
+        result.get(
+            "escalation_level", ""
+        )
+        or ("full" if escalation_required else "none")
+    )
+
     # -----------------------------------------------
     # Render Assistant Response
     # -----------------------------------------------
@@ -452,7 +459,15 @@ if user_input:
             f"Trace ID: {trace_id}"
         )
 
-        if escalation_required:
+        if escalation_level == "partial":
+
+            st.warning(
+                "⚠️ Partial escalation: part of this "
+                "question couldn't be verified and "
+                "may need human follow-up"
+            )
+
+        elif escalation_required:
 
             st.error(
                 "⚠️ Escalation Required"
@@ -471,6 +486,7 @@ if user_input:
             "escalation_required": (
                 escalation_required
             ),
+            "escalation_level": escalation_level,
         }
     )
 

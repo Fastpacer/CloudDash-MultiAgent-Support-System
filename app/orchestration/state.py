@@ -127,6 +127,16 @@ class ConversationState(
     )
 
     # -----------------------------------------------
+    # Triage Classification
+    # -----------------------------------------------
+
+    intent: str = ""
+
+    triage_confidence: float = 0.0
+
+    triage_reason: str = ""
+
+    # -----------------------------------------------
     # Agent Outputs
     # -----------------------------------------------
 
@@ -153,6 +163,11 @@ class ConversationState(
     escalation_required: bool = (
         False
     )
+
+    # "full" | "partial" | "none" - see escalation_level_for.
+    # Full: nothing verified, or a human was explicitly routed.
+    # Partial: some agents answered from the KB, others could not.
+    escalation_level: str = ""
 
     # -----------------------------------------------
     # Handover Tracking
@@ -189,3 +204,34 @@ class ConversationState(
     total_handovers: int = 0
 
     total_agents_invoked: int = 0
+
+
+def escalation_level_for(
+    intent: str,
+    completed_agents,
+    agent_outputs,
+) -> str:
+    """Classify escalation severity from workflow outcomes.
+
+    Returns "full" when a human was explicitly routed
+    (escalation agent, unsupported/ambiguous intent) or when
+    no agent produced a KB-cited answer; "partial" when at
+    least one agent answered from the KB but another part of
+    the request could not be verified; otherwise "none".
+    """
+
+    completed = list(completed_agents or [])
+    outputs = list(agent_outputs or [])
+    verified = any(output.citations for output in outputs)
+    unverified = any(not output.citations for output in outputs)
+
+    if (
+        intent in {"unsupported", "ambiguous"}
+        or "escalation_agent" in completed
+        or not outputs
+        or not verified
+    ):
+        return "full"
+    if unverified:
+        return "partial"
+    return "none"

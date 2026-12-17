@@ -12,6 +12,7 @@ class Settings(BaseSettings):
     APP_VERSION: str = "1.0.0"
 
     GROQ_API_KEY: str = Field(...)
+    GROQ_MODEL: str = "openai/gpt-oss-20b"
 
     LANGCHAIN_API_KEY: str | None = None
     LANGCHAIN_TRACING_V2: bool = False

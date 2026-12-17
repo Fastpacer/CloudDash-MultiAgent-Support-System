@@ -49,6 +49,9 @@ class MessageResponse(
         False
     )
 
+    # "full" | "partial" | "none"
+    escalation_level: str = ""
+
     trace_id: str
 
     # -----------------------------------------------

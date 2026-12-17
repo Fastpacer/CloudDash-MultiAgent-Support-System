@@ -65,6 +65,7 @@ class BM25Retriever:
         self,
         query: str,
         top_k: int = 4,
+        categories=None,
     ):
 
         tokenized_query = query.split()
@@ -73,11 +74,20 @@ class BM25Retriever:
             tokenized_query
         )
 
-        ranked_indices = sorted(
+        ranked_indices = []
+        for index in sorted(
             range(len(scores)),
             key=lambda index: scores[index],
             reverse=True,
-        )[:top_k]
+        ):
+            if (
+                categories
+                and self.metadata[index]["category"] not in categories
+            ):
+                continue
+            ranked_indices.append(index)
+            if len(ranked_indices) >= top_k:
+                break
 
         results = []
 

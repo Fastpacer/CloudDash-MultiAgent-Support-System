@@ -15,6 +15,7 @@ from app.orchestration.state import (
     ConversationState,
     HandoverEvent,
     ConversationMessage,
+    escalation_level_for,
 )
 
 from app.agents.triage_agent import (
@@ -110,6 +111,38 @@ Agent Outputs:
 )
 
 
+GENERAL_RESPONSE = """Hello! I'm CloudDash AI Support. I can help with:
+
+- Technical issues: alerts, CloudWatch and integrations, SSO,
+  dashboards and metrics, API and sync failures
+- Billing: subscriptions, invoices, duplicate charges and
+  refunds, pricing and plan upgrades
+- Account access: API keys, RBAC roles, teams and audit logs
+
+Describe your issue in one of those areas and I'll look up the
+verified answer. Anything that needs a human, I'll escalate.
+"""
+
+
+def _verified_outputs(outputs):
+    return [output for output in outputs if output.citations]
+
+
+def _combine_without_synthesis(outputs) -> str:
+    """Join agent responses verbatim, without an LLM rewrite.
+
+    Used when no output is KB-verified (escalation or
+    low-relevance fallbacks): synthesizing over empty or
+    unverified outputs is what produced out-of-context answers.
+    """
+
+    return "\n\n".join(
+        output.response.strip()
+        for output in outputs
+        if output.response.strip()
+    )
+
+
 # ---------------------------------------------------
 # Triage Node
 # ---------------------------------------------------
@@ -141,6 +174,37 @@ def workflow_node(
         ),
     )
 
+    # General conversation (greetings, capabilities, thanks)
+    # needs no retrieval agents and no synthesis.
+    if getattr(state, "intent", "") == "general":
+        state.messages.append(
+            ConversationMessage(
+                role="assistant",
+                content=GENERAL_RESPONSE,
+            )
+        )
+        state.current_agent = "triage_agent"
+        state.escalation_required = False
+        state.escalation_level = "none"
+        state.workflow_completed_at = datetime.utcnow()
+        state.total_handovers = 0
+        state.total_agents_invoked = 0
+        logger.info(
+            "workflow_general_completed",
+            trace_id=state.trace_id,
+        )
+        return state
+
+    if (
+        getattr(state, "intent", "") == "unsupported"
+        and "escalation_agent" not in state.pending_agents
+    ):
+        state.pending_agents = ["escalation_agent"]
+        state.agent_tasks.setdefault(
+            "escalation_agent",
+            "Explain the scope limitation and offer human help",
+        )
+
     previous_agent = (
         "triage_agent"
     )
@@ -149,9 +213,9 @@ def workflow_node(
         set()
     )
 
-    escalation_required = (
-        False
-    )
+    # Escalation severity is derived at the end from intent,
+    # completed agents, and which outputs are KB-cited; agents
+    # do not set the global flag themselves any more.
 
     # -----------------------------------------------
     # Sequential Workflow Execution
@@ -186,6 +250,10 @@ def workflow_node(
         # Handover Tracking
         # -------------------------------------------
 
+        assigned_task = state.agent_tasks.get(
+            agent_name, ""
+        ).strip()
+
         handover_event = (
             HandoverEvent(
                 source_agent=(
@@ -197,12 +265,16 @@ def workflow_node(
                 ),
 
                 reason=(
-                    "workflow_transition"
+                    f"assigned_task: {assigned_task}"
+                    if assigned_task
+                    else "workflow_transition"
                 ),
 
                 context_snapshot=(
                     state.messages[-1]
                     .content[:500]
+                    if state.messages
+                    else ""
                 ),
             )
         )
@@ -219,6 +291,8 @@ def workflow_node(
             target_agent=(
                 agent_name
             ),
+            task=assigned_task,
+            intent=getattr(state, "intent", ""),
             trace_id=(
                 state.trace_id
             ),
@@ -270,61 +344,62 @@ def workflow_node(
             )
 
     # -----------------------------------------------
-    # Escalation Detection
+    # Escalation Classification
     # -----------------------------------------------
+    # "full": explicit human routing or nothing verified.
+    # "partial": some agents answered from the KB, others
+    # could not - the unverified part is still surfaced, it
+    # is not silently dropped from the reply.
 
-    if (
-        "escalation_agent"
-        in state.completed_agents
-    ):
-
-        escalation_required = (
-            True
-        )
+    escalation_level = escalation_level_for(
+        getattr(state, "intent", ""),
+        state.completed_agents,
+        state.agent_outputs,
+    )
+    escalation_required = escalation_level != "none"
 
     # -----------------------------------------------
-    # Collect Agent Outputs
+    # Final Response Assembly
     # -----------------------------------------------
+    # Synthesize ONLY KB-verified outputs. Escalation and
+    # low-relevance outputs are passed through verbatim so
+    # their caveats cannot be rewritten into confident,
+    # out-of-context answers.
 
-    raw_outputs = []
-
-    for output in (
+    verified_outputs = _verified_outputs(
         state.agent_outputs
-    ):
-
-        formatted_output = (
-            f"{output.agent_name}:\n"
-            f"{output.response}"
-        )
-
-        raw_outputs.append(
-            formatted_output
-        )
-
-    combined_outputs = (
-        "\n\n".join(
-            raw_outputs
-        )
     )
+    unverified_outputs = [
+        output
+        for output in state.agent_outputs
+        if not output.citations
+    ]
 
-    # -----------------------------------------------
-    # LLM Synthesis Step
-    # -----------------------------------------------
-
-    synthesis_chain = (
-        synthesis_prompt
-        | synthesis_llm
-    )
-
-    synthesized_response = (
-        synthesis_chain.invoke(
-            {
-                "agent_outputs": (
-                    combined_outputs
-                )
-            }
+    if verified_outputs:
+        combined_outputs = "\n\n".join(
+            f"{output.agent_name}:\n{output.response}"
+            for output in verified_outputs
+        )
+        synthesis_chain = synthesis_prompt | synthesis_llm
+        synthesized_response = synthesis_chain.invoke(
+            {"agent_outputs": combined_outputs}
         ).content.strip()
-    )
+        if unverified_outputs:
+            synthesized_response += (
+                "\n\n"
+                + _combine_without_synthesis(
+                    unverified_outputs
+                )
+            )
+    elif state.agent_outputs:
+        synthesized_response = _combine_without_synthesis(
+            state.agent_outputs
+        )
+    else:
+        synthesized_response = (
+            "I couldn't process this request. A human support "
+            "specialist can review it further."
+        )
 
     # -----------------------------------------------
     # Agents Invoked Section
@@ -359,16 +434,12 @@ def workflow_node(
     # Sources Section
     # -----------------------------------------------
 
-    citations_section = (
-        "\n\nSources:\n"
-    )
+    citations_section = ""
 
-    for citation in (
-        aggregated_citations
-    ):
-
-        citations_section += (
+    if aggregated_citations:
+        citations_section = "\n\nSources:\n" + "".join(
             f"- {citation}\n"
+            for citation in sorted(aggregated_citations)
         )
 
     # -----------------------------------------------
@@ -400,6 +471,8 @@ def workflow_node(
         escalation_required
     )
 
+    state.escalation_level = escalation_level
+
     state.workflow_completed_at = (
         datetime.utcnow()
     )
@@ -414,6 +487,7 @@ def workflow_node(
 
     logger.info(
         "workflow_synthesis_completed",
+        escalation_level=escalation_level,
         agents_invoked=(
             state.completed_agents
         ),

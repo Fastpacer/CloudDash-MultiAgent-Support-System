@@ -318,6 +318,10 @@ async def chat_endpoint(
             "escalation_required"
         ],
 
+        escalation_level=result.get(
+            "escalation_level", ""
+        ),
+
         trace_id=trace_id,
 
         # -----------------------------------------------

@@ -286,6 +286,10 @@ def render_chat_history():
                     False,
                 ):
 
-                    render_escalation_banner()
+                    render_escalation_banner(
+                        chat.get(
+                            "escalation_level", "full"
+                        )
+                    )
 
                 render_response_divider()

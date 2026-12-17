@@ -8,7 +8,7 @@ def get_llm(
 ):
 
     return ChatGroq(
-        model="whisper-large-v3",
+        model=settings.GROQ_MODEL,
         temperature=temperature,
         groq_api_key=settings.GROQ_API_KEY,
     )

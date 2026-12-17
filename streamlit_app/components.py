@@ -97,15 +97,23 @@ def render_sidebar():
 # Escalation Banner
 # ---------------------------------------------------
 
-def render_escalation_banner():
+def render_escalation_banner(level="full"):
 
-    st.error(
-        (
-            "⚠️ Escalation Required\n\n"
-            "This request may require "
-            "human support intervention."
+    if level == "partial":
+        st.warning(
+            "⚠️ Partial escalation\n\n"
+            "Part of this request couldn't be "
+            "verified from the knowledge base and "
+            "may need human follow-up."
         )
-    )
+    else:
+        st.error(
+            (
+                "⚠️ Escalation Required\n\n"
+                "This request may require "
+                "human support intervention."
+            )
+        )
 
 
 # ---------------------------------------------------

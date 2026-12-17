@@ -11,6 +11,14 @@ from app.orchestration.state import (
     AgentOutput,
 )
 
+from app.guardrails.hallucination_checker import (
+    detect_possible_hallucination,
+)
+
+from app.guardrails.output_guard import (
+    validate_output,
+)
+
 from app.retrieval.retriever import (
     retrieve_documents,
 )
@@ -112,13 +120,20 @@ User Question:
         # User Query
         # ---------------------------------------------------
 
-        query = (
-                   self.agent_name,
-                   state.messages[-1].content,
+        user_message = (
+            state.messages[-1].content if state.messages else ""
         )
+        task = state.agent_tasks.get(
+            self.agent_name, ""
+        ).strip()
+        retrieval_query = task or user_message
+        question = f"User request:\n{user_message}"
+        if task and task != user_message:
+            question += f"\nYour assigned task:\n{task}"
 
         logger.info(
             "billing_agent_started",
+            task=task,
             trace_id=(
                 state.trace_id
             ),
@@ -130,10 +145,38 @@ User Question:
 
         retrieved_docs = (
             retrieve_documents(
-                query=query,
+                query=retrieval_query,
                 top_k=4,
+                categories=["billing"],
             )
         )
+
+        # ---------------------------------------------------
+        # Relevance Gate
+        # ---------------------------------------------------
+
+        if not retrieved_docs:
+            logger.warning(
+                "billing_no_relevant_documents",
+                task=task,
+                trace_id=state.trace_id,
+            )
+            # No global escalation here: the workflow derives
+            # full vs partial escalation from cited outputs.
+            state.agent_outputs.append(
+                AgentOutput(
+                    agent_name=self.agent_name,
+                    response=(
+                        "I couldn't find verified CloudDash "
+                        "knowledge-base information for this "
+                        "billing question, so I can't answer it "
+                        "reliably from verified sources. A human "
+                        "support specialist can review it further."
+                    ),
+                    citations=[],
+                )
+            )
+            return state
 
         # ---------------------------------------------------
         # Citation Extraction
@@ -190,13 +233,39 @@ User Question:
         response = chain.invoke(
             {
                 "context": context,
-                "question": query,
+                "question": question,
             }
         )
 
         generated_response = (
             response.content.strip()
         )
+
+        # ---------------------------------------------------
+        # Output Guardrails
+        # ---------------------------------------------------
+
+        is_safe, reason = validate_output(
+            response=generated_response,
+            citations=citations,
+        )
+        possible_hallucination = detect_possible_hallucination(
+            response=generated_response,
+            citations=citations,
+        )
+
+        if not is_safe or possible_hallucination:
+            logger.warning(
+                "billing_guardrail_triggered",
+                reason=reason,
+                hallucination=possible_hallucination,
+                trace_id=state.trace_id,
+            )
+            generated_response = (
+                "Unable to provide a fully verified billing "
+                "response from the current knowledge base."
+            )
+            citations = []
 
         # ---------------------------------------------------
         # Structured Agent Output
