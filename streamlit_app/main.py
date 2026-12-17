@@ -1,3 +1,4 @@
+import os
 import sys
 from pathlib import Path
 
@@ -8,6 +9,17 @@ if str(ROOT_DIR) not in sys.path:
 
 
 import streamlit as st
+
+# app.utils.config_loader instantiates Settings() at import time
+# and requires GROQ_API_KEY. On Streamlit Cloud the local .env is
+# not deployed, so mirror flat top-level secrets into the process
+# environment BEFORE importing the graph (which triggers it).
+try:
+    for _secret_key, _secret_value in st.secrets.items():
+        if isinstance(_secret_value, str) and _secret_value:
+            os.environ.setdefault(_secret_key, _secret_value)
+except Exception:
+    pass  # local dev without secrets.toml: .env file is used
 
 from app.orchestration.graph import (
     graph,
